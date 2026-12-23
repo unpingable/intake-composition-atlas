@@ -38,7 +38,9 @@ receipt's `retrieved` date exceeds its window. Staleness is surfaced, not buried
 4. **YAML is source-of-truth.** Generated JSON is a subordinate rendering.
 
 `snapshot.py` (archive.org integration + automated freshness sweep) is a Phase 5
-deliverable, not yet built.
+deliverable, not yet built. `tools/keep_receipts.py` covers the local half: it keeps a
+private copy of each source and reports identical, changed and unreachable ones. It
+writes nothing to receipts, so steps 2 to 4 above remain manual.
 
 **Archive retry policy (lookup-first, not save-first).** Some receipts carry an empty
 `archived:` with a "save attempted, no snapshot returned yet (retry)" note — Save Page Now

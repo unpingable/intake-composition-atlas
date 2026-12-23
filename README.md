@@ -54,6 +54,7 @@ tools/
   lint.py            # doctrine linter — built first; the reason this is a graph not a corkboard
   build.py           # cases + receipts -> docs/data/*.json (refuses on lint error)
   test_lint.py       # asserts the linter catches each violation for the RIGHT rule
+  keep_receipts.py   # keeps local copies of receipt sources and reports changes (optional)
 docs/                # GitHub Pages site (cytoscape.js graph, claim-type filter)
 ```
 
@@ -66,6 +67,22 @@ python tools/lint.py          # validate cases + receipts
 python tools/build.py         # emit docs/data/graph.json
 python -m http.server -d docs # serve the site locally
 ```
+
+### Keeping the evidence (optional)
+
+```bash
+python tools/keep_receipts.py --library ~/atlas-evidence
+stacks -L ~/atlas-evidence search "finder file"     # full text of every source
+stacks -L ~/atlas-evidence serve                    # read them in a browser
+```
+
+This saves the source behind each receipt into a local library, and on later runs
+says which sources are identical, changed or unreachable. It needs `stacks`, a
+separate local library program, and network access. It reports only: receipts and
+cases are never edited, and the copies stay out of this repository. A source that
+refuses automated fetches can be downloaded by hand and kept with
+`stacks -L ~/atlas-evidence add FILE --provenance url=URL`.
+`python tools/test_keep_receipts.py` checks it without the network.
 
 ## Doctrine, in one breath
 

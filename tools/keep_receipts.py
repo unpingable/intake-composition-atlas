@@ -30,7 +30,8 @@ States, each compared with what this tool last reported for the receipt:
 
 What was reported is written to keep-receipts.json in the library, after the line is
 printed, so a run that is stopped reports the same change again. OTHER SITE and
-SAME BYTES are never taken as the copy to compare with.
+SAME BYTES are never taken as the copy to compare with. One run at a time may use a
+library; a second one stops at once.
 
 FederalRegister.gov turns programs away, so its documents are fetched from GovInfo,
 which publishes the official PDF of the same document.
@@ -38,6 +39,7 @@ which publishes the official PDF of the same document.
 Exit code: 0 nothing to review, 1 something in capitals above, 2 usage or setup error.
 """
 import argparse
+import fcntl
 import glob
 import json
 import os
@@ -178,6 +180,20 @@ def load_receipts(directory):
     return receipts, problems
 
 
+def read_ledger(path):
+    """{receipt file: copy last reported}. Raises ValueError for anything else."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        ledger = json.load(f)
+    if not isinstance(ledger, dict):
+        raise ValueError("not a record of reported receipts")
+    for name, copy in ledger.items():
+        if not isinstance(copy, dict) or not all(isinstance(copy.get(k), str) for k in ("url", "item", "sha256")):
+            raise ValueError("the entry for %s is not usable" % name)
+    return ledger
+
+
 def write_ledger(path, ledger):
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(ledger, f, indent=1, sort_keys=True)
@@ -219,14 +235,19 @@ def main():
 
     # Kept per file: two receipts may cite one address, and each is reported on its own.
     root = library or os.environ.get("STACKS_LIBRARY") or os.path.expanduser("~/Stacks")
+    try:
+        # Held until this process ends, however it ends. The file stays; only the lock matters.
+        lock = open(os.path.join(root, "keep-receipts.lock"), "a")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        ap.error("another run is using %s; try again when it has finished" % root)
+    except OSError as e:
+        ap.error("cannot lock %s: %s" % (root, e))
     ledger_path = os.path.join(root, "keep-receipts.json")
-    ledger = {}
-    if os.path.exists(ledger_path):
-        try:
-            with open(ledger_path, encoding="utf-8") as f:
-                ledger = json.load(f)
-        except (OSError, ValueError) as e:
-            ap.error("cannot read %s: %s" % (ledger_path, e))
+    try:
+        ledger = read_ledger(ledger_path)
+    except (OSError, ValueError) as e:
+        ap.error("cannot read %s: %s" % (ledger_path, e))
 
     review = len(problems)
     for n, (name, receipt) in enumerate(wanted):

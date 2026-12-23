@@ -11,6 +11,7 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 
 from keep_receipts import source_url
 
@@ -117,6 +118,47 @@ def nothing_is_lost(tmp, base):
     yield "and the receipts after them are checked", code == 1 and "kept          r-z" in out, out
 
 
+def one_run_at_a_time(tmp, base):
+    """(name, passed, output) for a second run, a killed run and a damaged ledger."""
+    run = scenario(tmp, "locked", base, {"a.yaml": "id: r-a\nurl: BASE/l\n"})
+    root = os.path.join(tmp, "locked")
+    run()
+    ledger = os.path.join(root, "lib", "keep-receipts.json")
+    with open(ledger, "rb") as f:
+        good = f.read()
+    started = os.path.join(root, "started")
+    wrapper = os.path.join(root, "slow-stacks")
+    with open(wrapper, "w", encoding="utf-8") as f:
+        f.write("#!%s\nimport sys, time\nif 'save' in sys.argv:\n    open(%r, 'w').close()\n    time.sleep(20)\n"
+                % (sys.executable, started))
+    os.chmod(wrapper, 0o755)
+    first = subprocess.Popen([sys.executable, os.path.join(HERE, "keep_receipts.py"), "--stacks", wrapper,
+                              "--library", os.path.join(root, "lib"), "--receipts", os.path.join(root, "receipts")],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 15
+        while not os.path.exists(started) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        code, out = run()
+        with open(ledger, "rb") as f:
+            same = f.read() == good
+        yield "a second run stops at once", code == 2 and "another run is using" in out and same, out
+    finally:
+        first.kill()
+        first.wait()
+    code, out = run()  # the killed run's own stacks command is still asleep
+    yield "a killed run leaves no lock behind", code == 0 and "identical" in out, out
+
+    for text in ("{", "[]", "null", '{"a.yaml": null}', '{"a.yaml": {"item": "u1", "sha256": "0"}}'):
+        with open(ledger, "w", encoding="utf-8") as f:
+            f.write(text)
+        code, out = run()
+        with open(ledger, encoding="utf-8") as f:
+            same = f.read() == text
+        yield "a ledger holding %s is refused" % text, \
+            code == 2 and "cannot read" in out and "Traceback" not in out and same, out
+
+
 def main():
     if not STACKS:
         print("SKIPPED: the stacks command is not installed (set STACKS=/path/to/stacks)")
@@ -165,7 +207,8 @@ def main():
         failed += not ok
         print("%s the receipt file is never edited" % ("ok  " if ok else "FAIL"))
         site["status"] = 200
-        for name, ok, out in nothing_is_lost(tmp, "http://127.0.0.1:%d" % server.server_port):
+        base = "http://127.0.0.1:%d" % server.server_port
+        for name, ok, out in [*nothing_is_lost(tmp, base), *one_run_at_a_time(tmp, base)]:
             failed += not ok
             print("%s %s" % ("ok  " if ok else "FAIL", name))
             if not ok:

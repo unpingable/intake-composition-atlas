@@ -77,7 +77,7 @@ stacks -L ~/atlas-evidence serve                    # read them in a browser
 ```
 
 This saves the source behind each receipt into a local library, and on later runs
-says which sources are identical, changed or unreachable. It needs `stacks`, a
+says which sources are identical, changed, unreachable or probably a block page. It needs `stacks`, a
 separate local library program, and network access. It reports only: receipts and
 cases are never edited, and the copies stay out of this repository. A source that
 refuses automated fetches can be downloaded by hand and kept with

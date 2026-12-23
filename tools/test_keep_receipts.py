@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 
 from keep_receipts import source_url
@@ -26,7 +27,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Location", "http://localhost:%d/blocked" % self.server.server_port)
             self.end_headers()
             return
-        body = site["body"].encode()
+        body = site.get(self.path, site["body"]).encode()
         self.send_response(200 if site["status"] == 302 else site["status"])
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -35,6 +36,85 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass
+
+
+def scenario(tmp, name, base, files):
+    """A fresh library and receipt directory; returns a function that runs the tool."""
+    root = os.path.join(tmp, name)
+    os.makedirs(os.path.join(root, "receipts"))
+    for file_name, text in files.items():
+        with open(os.path.join(root, "receipts", file_name), "w", encoding="utf-8") as f:
+            f.write(text.replace("BASE", base))
+
+    def run(stacks=STACKS):
+        got = subprocess.run([sys.executable, os.path.join(HERE, "keep_receipts.py"), "--stacks", stacks,
+                              "--library", os.path.join(root, "lib"), "--receipts", os.path.join(root, "receipts"),
+                              "--pause", "0"], capture_output=True, text=True)
+        return got.returncode, got.stdout + got.stderr
+    return run
+
+
+def nothing_is_lost(tmp, base):
+    """(name, passed, output) for each way a receipt could be lost or skipped."""
+    one = {"a.yaml": "id: r-a\nurl: BASE/a\n"}
+
+    run = scenario(tmp, "revert", base, one)
+    site["/a"] = PAGE % ("a", "may")
+    run()
+    site["/a"] = PAGE % ("a", "shall")
+    run()
+    site["/a"] = PAGE % ("a", "may")
+    code, out = run()
+    yield "text that changes back is a change", code == 1 and "TEXT CHANGED" in out and " 2 1" in out, out
+    code, out = run()
+    yield "and is reported once", code == 0 and "identical" in out, out
+
+    run = scenario(tmp, "killed", base, one)
+    run()
+    site["/a"] = PAGE % ("a", "must never")
+    wrapper = os.path.join(tmp, "stacks-then-kill")
+    with open(wrapper, "w", encoding="utf-8") as f:
+        f.write(textwrap.dedent("""\
+            #!%s
+            import os, signal, subprocess, sys
+            code = subprocess.run([%r] + sys.argv[1:]).returncode
+            if "save" in sys.argv:
+                os.kill(os.getppid(), signal.SIGKILL)
+            sys.exit(code)
+            """) % (sys.executable, STACKS))
+    os.chmod(wrapper, 0o755)
+    code, out = run(wrapper)
+    yield "the run was killed before it reported", code == -9 and "CHANGED" not in out, out
+    code, out = run()
+    yield "a change saved by a killed run is still reported", code == 1 and "TEXT CHANGED" in out, out
+
+    run = scenario(tmp, "blocked", base, {"x.yaml": "id: r-x\nurl: BASE/x\n", "y.yaml": "id: r-y\nurl: BASE/y\n"})
+    site["/x"] = site["/y"] = "<html><title>Access denied</title><p>Request blocked.</p></html>"
+    code, out = run()
+    yield "one page for two addresses is flagged", code == 1 and "SAME BYTES    r-y" in out, out
+    code, out = run()
+    yield "for both of them on the next run", code == 1 and out.count("SAME BYTES") == 2, out
+    site["/y"] = PAGE % ("y", "could")
+    code, out = run()
+    yield "until the real page arrives", "kept          r-y" in out and "SAME BYTES    r-x" in out, out
+
+    run = scenario(tmp, "shared", base, {"a.yaml": "id: r-1\nurl: BASE/s\n", "b.yaml": "id: r-2\nurl: BASE/s\n"})
+    run()
+    code, out = run()
+    yield "two receipts may cite one address", code == 0 and out.count("identical") == 2, out
+    site["/s"] = PAGE % ("s", "shall")
+    code, out = run()
+    yield "and both hear of a change", out.count("TEXT CHANGED") == 2, out
+
+    run = scenario(tmp, "bad", base, {
+        "a.yaml": "id: r-same\nurl: BASE/p\n", "b.yaml": "id: r-same\nurl: BASE/q\n", "c.yaml": "id: r-c\nurl:\n",
+        "d.yaml": "id: [\n", "e.yaml": "url: BASE/e\n", "z.yml": "id: r-z\nurl: BASE/z\n"})
+    site.update({"/p": PAGE % ("p", "may"), "/q": PAGE % ("q", "may"), "/z": PAGE % ("z", "may")})
+    code, out = run()
+    yield "bad files are named", all("BAD RECEIPT   %s.yaml" % c in out for c in "cde"), out
+    yield "a repeated id is named and both files are checked", \
+        "DUPLICATE ID  r-same" in out and "a.yaml, b.yaml" in out and out.count("kept          r-same") == 2, out
+    yield "and the receipts after them are checked", code == 1 and "kept          r-z" in out, out
 
 
 def main():
@@ -84,6 +164,12 @@ def main():
         ok = open(path, "rb").read() == original
         failed += not ok
         print("%s the receipt file is never edited" % ("ok  " if ok else "FAIL"))
+        site["status"] = 200
+        for name, ok, out in nothing_is_lost(tmp, "http://127.0.0.1:%d" % server.server_port):
+            failed += not ok
+            print("%s %s" % ("ok  " if ok else "FAIL", name))
+            if not ok:
+                print(out)
     server.shutdown()
     print("\n%s" % ("all assertions passed." if not failed else "%d FAILED" % failed))
     return 1 if failed else 0
